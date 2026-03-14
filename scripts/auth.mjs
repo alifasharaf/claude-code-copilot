@@ -163,14 +163,19 @@ async function main() {
 
   // Try to open the browser automatically
   try {
-    const { exec } = await import("node:child_process")
-    const openCmd =
-      process.platform === "darwin"
-        ? "open"
-        : process.platform === "win32"
-          ? "start"
-          : "xdg-open"
-    exec(`${openCmd} ${deviceData.verification_uri}`)
+    // Validate the URI is a safe HTTPS URL before opening it
+    const uri = new URL(deviceData.verification_uri)
+    if (uri.protocol !== "https:") throw new Error("Unexpected non-HTTPS verification URI")
+
+    const { execFile, exec } = await import("node:child_process")
+    if (process.platform === "darwin") {
+      execFile("open", [uri.href])
+    } else if (process.platform === "win32") {
+      // `start` is a shell built-in; use cmd /c start with the URL quoted
+      exec(`cmd /c start "" "${uri.href.replace(/"/g, "")}"`)
+    } else {
+      execFile("xdg-open", [uri.href])
+    }
     console.log("(Browser opened automatically)")
   } catch {
     // Ignore if we can't open the browser
