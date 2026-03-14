@@ -16,12 +16,15 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 
 const PORT = parseInt(process.env.COPILOT_PROXY_PORT || "18080", 10)
+const HOST = process.env.COPILOT_PROXY_HOST || "127.0.0.1"
 const AUTH_FILE =
   process.env.COPILOT_AUTH_FILE || join(homedir(), ".claude-copilot-auth.json")
 const COPILOT_API_BASE = "https://api.githubcopilot.com"
 const USER_AGENT = "claude-code-copilot-provider/1.0.0"
 const BRAVE_API_KEY = process.env.BRAVE_API_KEY || ""
 const WEB_SEARCH_MAX_RESULTS = parseInt(process.env.WEB_SEARCH_MAX_RESULTS || "5", 10)
+// Maximum allowed request body size (default 10 MB)
+const MAX_BODY_SIZE = parseInt(process.env.MAX_BODY_SIZE || String(10 * 1024 * 1024), 10)
 
 // ─── Web Search ──────────────────────────────────────────────────────────────
 
@@ -852,6 +855,27 @@ function createStreamTranslator(model, res) {
   }
 }
 
+// ─── Body Reader ─────────────────────────────────────────────────────────────
+
+/**
+ * Read the request body up to MAX_BODY_SIZE bytes.
+ * Rejects with a 413 error object if the limit is exceeded.
+ */
+async function readBody(req) {
+  let body = ""
+  let size = 0
+  for await (const chunk of req) {
+    size += Buffer.byteLength(chunk)
+    if (size > MAX_BODY_SIZE) {
+      const err = new Error("Request body too large")
+      err.statusCode = 413
+      throw err
+    }
+    body += chunk
+  }
+  return body
+}
+
 // ─── Request Handler ─────────────────────────────────────────────────────────
 
 async function handleRequest(req, res, token) {
@@ -861,10 +885,24 @@ async function handleRequest(req, res, token) {
   // Log every request for debugging
   console.log(`[${new Date().toISOString()}] ${method} ${url}`)
 
-  // CORS
-  res.setHeader("Access-Control-Allow-Origin", "*")
-  res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-  res.setHeader("Access-Control-Allow-Headers", "*")
+  // CORS — only allow requests from localhost browser origins
+  const origin = req.headers.origin || ""
+  let isLocalOrigin = false
+  if (origin) {
+    try {
+      const originUrl = new URL(origin)
+      isLocalOrigin =
+        (originUrl.protocol === "http:" || originUrl.protocol === "https:") &&
+        (originUrl.hostname === "localhost" || originUrl.hostname === "127.0.0.1")
+    } catch {
+      isLocalOrigin = false
+    }
+  }
+  if (isLocalOrigin) {
+    res.setHeader("Access-Control-Allow-Origin", origin)
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+    res.setHeader("Access-Control-Allow-Headers", "*")
+  }
 
   if (method === "OPTIONS") {
     res.writeHead(204)
@@ -886,8 +924,15 @@ async function handleRequest(req, res, token) {
   if (url.includes("/count_tokens") || url.includes("/token")) {
     // Read body to get token count request for accurate-ish estimation
     let body = ""
-    for await (const chunk of req) {
-      body += chunk
+    try {
+      body = await readBody(req)
+    } catch (err) {
+      if (err.statusCode === 413) {
+        res.writeHead(413, { "Content-Type": "application/json" })
+        res.end(JSON.stringify({ error: "Request body too large" }))
+        return
+      }
+      throw err
     }
     let inputTokens = 0
     try {
@@ -933,8 +978,15 @@ async function handleRequest(req, res, token) {
 
   // Read request body
   let body = ""
-  for await (const chunk of req) {
-    body += chunk
+  try {
+    body = await readBody(req)
+  } catch (err) {
+    if (err.statusCode === 413) {
+      res.writeHead(413, { "Content-Type": "application/json" })
+      res.end(JSON.stringify({ error: "Request body too large" }))
+      return
+    }
+    throw err
   }
 
   // Log key headers for debugging
@@ -1328,8 +1380,8 @@ server.on("error", (err) => {
   process.exit(1)
 })
 
-server.listen(PORT, () => {
-  console.log(`✓ Proxy server running on http://localhost:${PORT}`)
+server.listen(PORT, HOST, () => {
+  console.log(`✓ Proxy server running on http://${HOST}:${PORT}`)
   console.log()
   console.log("  Translates: Anthropic Messages API → Copilot Chat Completions API")
   console.log()
@@ -1342,7 +1394,7 @@ server.listen(PORT, () => {
   console.log()
   console.log("  Use Claude Code with:")
   console.log(
-    `  ANTHROPIC_BASE_URL=http://localhost:${PORT} ANTHROPIC_API_KEY=copilot-proxy claude`
+    `  ANTHROPIC_BASE_URL=http://${HOST}:${PORT} ANTHROPIC_API_KEY=copilot-proxy claude`
   )
   console.log()
   console.log("  Press Ctrl+C to stop")
