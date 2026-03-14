@@ -862,7 +862,7 @@ function createStreamTranslator(model, res) {
  * Rejects with a 413 error object if the limit is exceeded.
  */
 async function readBody(req) {
-  let body = ""
+  const chunks = []
   let size = 0
   for await (const chunk of req) {
     size += Buffer.byteLength(chunk)
@@ -871,9 +871,9 @@ async function readBody(req) {
       err.statusCode = 413
       throw err
     }
-    body += chunk
+    chunks.push(chunk)
   }
-  return body
+  return chunks.join("")
 }
 
 // ─── Request Handler ─────────────────────────────────────────────────────────
@@ -893,7 +893,7 @@ async function handleRequest(req, res, token) {
       const originUrl = new URL(origin)
       isLocalOrigin =
         (originUrl.protocol === "http:" || originUrl.protocol === "https:") &&
-        (originUrl.hostname === "localhost" || originUrl.hostname === "127.0.0.1")
+        (originUrl.hostname === "localhost" || originUrl.hostname === "127.0.0.1" || originUrl.hostname === "[::1]")
     } catch {
       isLocalOrigin = false
     }

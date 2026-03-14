@@ -94,9 +94,47 @@ ANTHROPIC_BASE_URL=http://localhost:18080 ANTHROPIC_API_KEY=copilot-proxy claude
 | Variable | Default | Description |
 |---|---|---|
 | `COPILOT_PROXY_PORT` | `18080` | Port for the local proxy |
+| `COPILOT_PROXY_HOST` | `127.0.0.1` | Interface the proxy binds to. Keep as `127.0.0.1` (localhost only). Set to `0.0.0.0` only inside Docker where port-forwarding requires it. |
 | `COPILOT_AUTH_FILE` | `~/.claude-copilot-auth.json` | Path to saved OAuth token |
 | `BRAVE_API_KEY` | *(none)* | Brave Search API key for web search |
 | `WEB_SEARCH_MAX_RESULTS` | `5` | Max search results per query |
+| `MAX_BODY_SIZE` | `10485760` (10 MB) | Maximum request body size in bytes. Requests larger than this are rejected with HTTP 413. |
+
+## Security
+
+This proxy stores a GitHub OAuth token with Copilot access on disk and forwards all Claude Code traffic through it. The following vulnerabilities were identified and fixed; understanding the potential damage of each helps you assess any exposure if you were running an older version.
+
+### Shell Injection (fixed)
+
+**Damage potential — Critical / Remote Code Execution**
+
+`scripts/auth.mjs` passed the `verification_uri` field from the GitHub device-code API response directly into `exec()` as a shell command string. A network-level attacker (e.g. a compromised DNS, MITM on an HTTP upgrade, or a malicious GitHub response) could have injected shell metacharacters in that field and executed arbitrary commands on the machine running the auth script — with the privileges of the user who ran it.
+
+**Fix:** The URI is now validated with `new URL()` to confirm it is `https:`, and the browser is opened with `execFile()` (no shell) on macOS/Linux or `cmd /c start "" "<url>"` on Windows, so no shell interpretation occurs.
+
+### Wildcard CORS (fixed)
+
+**Damage potential — High / GitHub Copilot Token Abuse**
+
+`proxy.mjs` set `Access-Control-Allow-Origin: *`, allowing any web page opened in a browser on the same machine to make cross-origin requests to the local proxy. A malicious website could silently relay requests through the proxy using the victim's stored Copilot token — consuming quota, exfiltrating conversation content, or performing actions on the victim's behalf.
+
+**Fix:** The `Origin` header is now parsed with `new URL()` and only reflected back when the hostname is exactly `localhost`, `127.0.0.1`, or `[::1]` (IPv6 loopback), for both http and https schemes. All other origins receive no CORS header and are blocked by the browser.
+
+### Unbounded Request Body (fixed)
+
+**Damage potential — Medium / Denial of Service**
+
+Neither body-reading loop had a size cap. An attacker with local network access (or a compromised Claude Code client) could send a request with a multi-gigabyte body, exhausting available memory and crashing the proxy process.
+
+**Fix:** A `readBody()` helper using `Buffer.byteLength()` (correct for multi-byte UTF-8) enforces a configurable `MAX_BODY_SIZE` limit (default 10 MB) and returns HTTP 413 on excess.
+
+### Proxy Bound to All Interfaces (fixed)
+
+**Damage potential — High / Token Abuse from Local Network**
+
+`server.listen(PORT)` without a hostname defaulted to `0.0.0.0`, making the proxy reachable from every interface — including Wi-Fi, Ethernet, and virtual adapters. Anyone on the same network (e.g. a shared office or coffee-shop Wi-Fi) could reach the proxy and use the victim's Copilot token without any authentication.
+
+**Fix:** The server now defaults to binding on `127.0.0.1` via `COPILOT_PROXY_HOST`. Docker Compose sets `COPILOT_PROXY_HOST=0.0.0.0` inside the container (required for Docker port-forwarding) while restricting the host-side port binding to `127.0.0.1:18080:18080`.
 
 ## License
 
